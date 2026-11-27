@@ -13,6 +13,28 @@ const DATA_PATH = process.env.DATA_PATH || 'hutbe/hutbeler.json';
 const BASE = 'https://turkiye.gov.tr/diyanet-isleri-cuma-ve-bayram-hutbeleri';
 const HEADERS = { 'User-Agent': 'Mozilla/5.0 (compatible; AyetinVaktiBot/1.0; +https://ayetinvakti.github.io/)' };
 
+// Geçici ağ hatalarında (ECONNRESET, zaman aşımı, 5xx, 429) bekleyerek yeniden dener.
+// Kalıcı hatalarda (404 gibi) beklemeden hata verir; son denemede de olmazsa hata atar.
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+async function fetchRetry(url, opts = {}, { deneme = 4, bekle = 3000, zamanAsimi = 30000 } = {}) {
+    let sonHata;
+    for (let i = 1; i <= deneme; i++) {
+        try {
+            const res = await fetch(url, { ...opts, signal: AbortSignal.timeout(zamanAsimi) });
+            if (res.status >= 500 || res.status === 429) throw new Error(`HTTP ${res.status}`);
+            return res;
+        } catch (e) {
+            sonHata = e;
+            const neden = e.cause?.code || e.message;
+            if (i < deneme) {
+                console.warn(`Bağlantı hatası (${neden}); ${i}/${deneme}. deneme, ${bekle * i / 1000} sn sonra tekrar...`);
+                await sleep(bekle * i);
+            }
+        }
+    }
+    throw sonHata;
+}
+
 export function decodeEntities(s) {
     return String(s)
         .replace(/&nbsp;/g, ' ')
@@ -148,7 +170,7 @@ export function extractBody(text, baslik) {
 
 async function fetchPdfText(siraNo, cookie, baslik) {
     const url = `${BASE}?hutbe=Indir&siraNo=${siraNo}&tur=pdf&sf=&download=1`;
-    const res = await fetch(url, { headers: { ...HEADERS, Cookie: cookie, Referer: BASE } });
+    const res = await fetchRetry(url, { headers: { ...HEADERS, Cookie: cookie, Referer: BASE } });
     if (!res.ok) throw new Error(`PDF HTTP ${res.status}`);
     const buf = Buffer.from(await res.arrayBuffer());
     if (buf.slice(0, 4).toString() !== '%PDF') throw new Error('PDF değil (oturum/engel olabilir)');
@@ -169,7 +191,7 @@ async function main() {
     try { data = JSON.parse(await readFile(DATA_PATH, 'utf8')); } catch { /* ilk çalıştırma */ }
     const before = JSON.stringify(data.hutbeler);
 
-    const res = await fetch(BASE, { headers: HEADERS });
+    const res = await fetchRetry(BASE, { headers: HEADERS });
     if (!res.ok) throw new Error(`Liste sayfası HTTP ${res.status}`);
     const cookie = (res.headers.getSetCookie?.() || []).map(c => c.split(';')[0]).join('; ');
     const rows = parseList(await res.text());
