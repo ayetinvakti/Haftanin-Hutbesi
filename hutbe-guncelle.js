@@ -102,6 +102,30 @@ export function arapcaSirasi(satirlar) {
 }
 const satiriTersCevir = (l) => Array.from(l).reverse().join('');
 
+// PDF'ten gelen Arapça metin güvenilir değil: harfler ters, hareke işaretleri yerinden kaymış, her harf yön-denetim karakterine sarılı.
+// Doğruluk kuralı gereği yalnızca besmele sembolü (﷽) alınır; Arapça ayet/hadis satırları yayına alınmaz.
+const BESMELE = '\uFDFD';
+const YON_KARAKTERI = /[\u202A-\u202E\u2066-\u2069\u200E\u200F]/g;
+const ARAPCA_VAR = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/;
+const ARAPCA_TUMU = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/g;
+const latinHarf = (s) => (s.match(/[A-Za-zÇĞİÖŞÜÂÎÛçğıöşüâîû]/g) || []).length;
+// Bir satırı güvenli biçime çevirir; dizi döner, [] = satır atıldı.
+function arapcaSuz(satir) {
+    const t = satir.replace(YON_KARAKTERI, '').trim();
+    const yonVardi = t !== satir.trim();
+    if (!ARAPCA_VAR.test(t) && !yonVardi) return [{ ar: false, t }];     // düz Türkçe satır
+    if (t.replace(/\s+/g, '') === BESMELE) return [{ ar: true, t: BESMELE }];
+    if (latinHarf(t) === 0) return [];                                    // saf Arapça / yalnız hareke satırı: at
+    // Türkçe ile karışık satır: baştaki besmeleyi ayır, kalan Arapça harfleri (ﷺ ﷻ hariç) temizle
+    const cikti = [];
+    let r = t;
+    if (r.startsWith(BESMELE)) { cikti.push({ ar: true, t: BESMELE }); r = r.slice(1).trim(); }
+    const temiz = r.replace(ARAPCA_TUMU, (c) => (c === '\uFDFA' || c === '\uFDFB' ? c : '')).replace(/\s+/g, ' ').trim();
+    if (temiz !== r) console.warn(`Karışık satırdaki Arapça kısım atıldı: ${r.slice(0, 40)}...`);
+    if (temiz) cikti.push({ ar: false, t: temiz });
+    return cikti;
+}
+
 // pdftotext -raw çıktısından gövde paragrafları, dipnot kaynakları ve Arapça var/yok bilgisini çıkarır.
 // Arapça satırlar PDF'te yazıldığı gibi, kendi paragrafı olarak korunur; sırası güvenilir değilse yayına alınmaz.
 export function extractBody(text, baslik) {
@@ -109,28 +133,12 @@ export function extractBody(text, baslik) {
     let lines = text.replace(/\r/g, '').replace(/\f/g, '\n').split('\n').map(l => l.trim()).filter(Boolean);
     lines = lines.filter(l => !/^[.:;,!?\-–—]+$/.test(l));
 
-    // Arapça satırları belirle ve sıralarını denetle
-    let arapca = lines.some(l => ARABIC.test(l));
-    const arSatirlar = lines.filter(arapcaSatir);
-    let arModu = 'yok';
-    if (arSatirlar.length) {
-        const sira = arapcaSirasi(arSatirlar);
-        const sadeceSembol = arSatirlar.every(l => arHarfler(l).length <= 1);   // tek karakterlik semboller (örn. besmele ligatürü)
-        if (sira === 'duzgun' || sadeceSembol) arModu = 'duzgun';
-        else if (sira === 'ters') arModu = 'ters';
-        else arModu = 'guvenilmez';
-        if (arModu === 'guvenilmez') console.warn(`Arapça satırların sırası doğrulanamadı (${baslik}); Arapça yayına alınmadı.`);
-    }
-
-    // Arapça-Türkçe karışık satırlar Türkçe metin olarak korunur; yalnızca baskın Arapça satırlar ayrı blok olur
+    // Arapça var mı (yalnızca bilgi); metnin kendisi yayına alınmaz, sadece besmele sembolü kalır
+    const arapca = lines.some(l => ARABIC.test(l));
     const items = [];
-    for (const l of lines) {
-        if (arapcaSatir(l)) {
-            if (arModu === 'guvenilmez' || arModu === 'yok') continue;
-            items.push({ ar: true, t: arModu === 'ters' ? satiriTersCevir(l) : l });
-        } else {
-            items.push({ ar: false, t: l });
-        }
+    for (const l of lines) for (const it of arapcaSuz(l)) {
+        if (it.ar && items.length && items[items.length - 1].ar) continue;   // ardışık besmeleyi tekle
+        items.push(it);
     }
     lines = items.filter(i => i.ar || (!/^Tarih:\s*\d/.test(i.t) && !/^Din Hizmetleri Genel Müdürlüğü$/.test(i.t)));
 
