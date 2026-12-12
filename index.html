@@ -216,6 +216,13 @@
         .hutbe-body .quote-box { font-size: 0.95em; line-height: 1.8; }
         .arabic-block { direction: rtl; text-align: center; font-family: 'Amiri', 'Scheherazade New', 'Noto Naskh Arabic', 'Traditional Arabic', 'Geeza Pro', serif; font-size: 1.45em; line-height: 2.2; color: var(--text-color); background: var(--btn-bg); border: 1px solid var(--border-color); border-radius: 14px; padding: 14px 16px; }
 
+        /* ===== HUTBEDEKİ AYETLER (Arapça metin hutbeler.json > kuranAyetleri; Tanzil/alquran.cloud) ===== */
+        .ayet-bolum { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--border-color); padding-top: 14px; }
+        .ayet-baslik { font-size: 0.95em; font-weight: 700; color: var(--accent-color); }
+        .ayet-kunye { font-size: 0.8em; font-weight: 700; color: var(--text-muted); margin-top: 4px; }
+        .ayet-no { font-size: 0.72em; color: var(--text-muted); margin-bottom: -4px; }
+        .ayet-not { font-size: 0.75em; color: var(--text-muted); line-height: 1.5; }
+
         /* ===== SESLİ / GÖRÜNTÜLÜ ===== */
         .media-area { display: flex; flex-direction: column; gap: 12px; }
         .media-box { background: var(--btn-bg); border: 1px solid var(--border-color); border-radius: 14px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
@@ -321,6 +328,7 @@
 <script>
     // Hutbeler hutbeler.json dosyasından gelir; dosya GitHub Actions ile her hafta otomatik güncellenir.
     let hutbelerData = [];
+    let ayetKaynagi = '';
     let aktifId = null;
 
     function esc(s) {
@@ -409,6 +417,29 @@
         return ar / harfler.length > 0.6;
     }
 
+    // ----- Hutbedeki ayetlerin Arapçası: yalnızca hutbeler.json'daki doğrulanmış kuranAyetleri'nden çizilir -----
+    const AR_YON_KARAKTERI = /[\u202A-\u202E\u2066-\u2069]/;
+    const AR_HARF = /[\u0621-\u064A]/;
+    function gecerliAyetler(h) {
+        if (!ARAPCA_GOSTER || !h || !Array.isArray(h.kuranAyetleri)) return [];
+        return h.kuranAyetleri.filter(k => k && typeof k.kaynak === 'string' && Array.isArray(k.ayetler) && k.ayetler.length &&
+            k.ayetler.every(a => a && typeof a.ar === 'string' && AR_HARF.test(a.ar) && !AR_YON_KARAKTERI.test(a.ar)));
+    }
+    function renderAyetler(h) {
+        const liste = gecerliAyetler(h);
+        if (!liste.length) return '';
+        let html = `<div class="ayet-bolum"><div class="ayet-baslik">📖 Hutbedeki Ayetler</div>`;
+        liste.forEach(k => {
+            html += `<div class="ayet-kunye">${esc(k.kaynak)}</div>`;
+            k.ayetler.forEach(a => {
+                if (k.ayetler.length > 1) html += `<div class="ayet-no">${esc(k.kaynak.split(',')[0])} ${esc(String(k.sure))}/${esc(String(a.no))}</div>`;
+                html += `<div class="arabic-block" lang="ar" dir="rtl">${esc(a.ar)}</div>`;
+            });
+        });
+        if (ayetKaynagi) html += `<div class="ayet-not">${esc(ayetKaynagi)}. Ayetlerin meali için hutbe metnine bakınız.</div>`;
+        return html + `</div>`;
+    }
+
     // ----- Sesli / görüntülü -----
     const SES_DOSYASI = /\.(mp3|m4a|aac|wav|ogg)(\?.*)?$/i;
 
@@ -433,6 +464,8 @@
         parcalar.push(fmtTarih(h.id) + ' • Cuma Hutbesi');
         if (h.ayet) parcalar.push(h.ayet);
         if (h.metin && h.metin.length) parcalar.push(...h.metin);
+        const ay = gecerliAyetler(h);
+        if (ay.length) parcalar.push('Hutbedeki ayetler (Arapça):\n' + ay.map(k => k.kaynak + '\n' + k.ayetler.map(a => a.ar).join('\n')).join('\n\n'));
         if (h.kaynaklar && h.kaynaklar.length) parcalar.push('Kaynaklar: ' + h.kaynaklar.join(' • '));
         parcalar.push('Kaynak: T.C. Diyanet İşleri Başkanlığı\nAyetin Vakti: ' + location.origin + location.pathname + '#' + h.id);
         return parcalar.join('\n\n');
@@ -498,8 +531,12 @@
                 const baslikMi = p.length <= 50 && p.endsWith('!');
                 html += baslikMi ? `<p class="hutbe-heading" dir="auto">${esc(p)}</p>` : `<p dir="auto">${esc(p)}</p>`;
             });
+            const ayetHtml = renderAyetler(hutbe);
+            html += ayetHtml;
             if (hutbe.arapca && !arapcaCizildi) {
-                html += `<div class="info-box">Hutbedeki Arapça ayet ve hadis metinleri için Diyanet'in orijinal PDF'sine bakabilirsiniz.</div>`;
+                html += ayetHtml
+                    ? `<div class="info-box">Hutbedeki diğer Arapça metinler (hadis, dua) için Diyanet'in orijinal PDF'sine bakabilirsiniz.</div>`
+                    : `<div class="info-box">Hutbedeki Arapça ayet ve hadis metinleri için Diyanet'in orijinal PDF'sine bakabilirsiniz.</div>`;
             }
             if (hutbe.kaynaklar && hutbe.kaynaklar.length) {
                 html += `<div class="sources">Kaynaklar: ${esc(hutbe.kaynaklar.join(' • '))}</div>`;
@@ -522,6 +559,7 @@
             const res = await fetch('hutbeler.json?ts=' + Date.now(), { cache: 'no-store' });
             if (!res.ok) throw new Error('HTTP ' + res.status);
             const json = await res.json();
+            ayetKaynagi = typeof json.ayetKaynagi === 'string' ? json.ayetKaynagi : '';
             hutbelerData = (json.hutbeler || []).slice().sort((a, b) => b.id.localeCompare(a.id));
             if (!hutbelerData.length) throw new Error('Liste boş');
             const hashId = location.hash.replace('#', '');
