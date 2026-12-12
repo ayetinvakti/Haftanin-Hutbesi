@@ -176,6 +176,77 @@ export function extractBody(text, baslik) {
     return { paragraflar: paras.map(p => p.replace(/\s+/g, ' ').trim()).filter(Boolean), kaynaklar, arapca };
 }
 
+// ---- Kur'an ayetlerinin Arapçası (doğrulanmış kaynaktan) ----
+// Hutbe PDF'inden Arapça alınmaz (bozuk geliyor). Bunun yerine Diyanet'in kaynakçasındaki açık ayet künyesinden
+// (örn. "Haşr, 59/18.") sure:ayet numarası okunur ve Arapça metin Tanzil tabanlı alquran.cloud (Osmanî yazı) servisinden çekilir.
+// Her ayet yalnızca servisin döndürdüğü sure/ayet numarası istenenle birebir tutuyorsa yayına alınır; aksi hâlde atlanır.
+const AYET_API = 'https://api.alquran.cloud/v1/ayah';
+const AYET_SURUM = 1;
+export const AYET_KAYNAGI = 'Arapça ayet metni: Tanzil (alquran.cloud, Osmanî yazı)';
+const KUR_KUNYE = /^([A-Za-zÂÎÛâîûÇĞİÖŞÜçğıöşü’'\-\s]+),\s*(\d{1,3})\/(\d{1,3}(?:\s*[-–,]\s*\d{1,3})*)\.?$/;
+
+// Kaynakça satırından { kaynak, sure, ayetler:[...] } çıkarır; ayet künyesi değilse null (hadis kaynakları buraya girmez)
+export function ayetKunyesi(satir) {
+    const m = KUR_KUNYE.exec(satir.trim());
+    if (!m) return null;
+    const sure = Number(m[2]);
+    if (sure < 1 || sure > 114) return null;
+    const ayetler = [];
+    for (const parca of m[3].split(',').map(x => x.trim())) {
+        const ar = parca.split(/[-–]/).map(x => Number(x.trim()));
+        if (ar.length === 1) ayetler.push(ar[0]);
+        else if (ar.length === 2 && ar[1] > ar[0] && ar[1] - ar[0] <= 15) { for (let i = ar[0]; i <= ar[1]; i++) ayetler.push(i); }
+        else return null;
+    }
+    if (!ayetler.length || ayetler.some(a => !(a >= 1 && a <= 286))) return null;
+    return { kaynak: satir.trim().replace(/\.$/, ''), sure, ayetler };
+}
+
+const arSade = (t) => t.replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, '').replace(/\u0671/g, '\u0627');
+const BESMELE_SADE = arSade('بِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ');
+
+// Tek ayet çeker ve doğrular; doğrulanamazsa null döner
+export async function ayetGetir(sure, ayet, fetchFn = fetchRetry) {
+    const res = await fetchFn(`${AYET_API}/${sure}:${ayet}/quran-uthmani`, { headers: HEADERS });
+    if (!res.ok) return null;
+    const j = await res.json();
+    const d = j && j.data;
+    if (!d || j.code !== 200 || typeof d.text !== 'string') return null;
+    if (!d.surah || d.surah.number !== sure || d.numberInSurah !== ayet) return null;   // istenen ayet değilse yayına alma
+    let t = d.text.trim();
+    // Servis, 1. ayetlerin başına besmeleyi ekler (Fâtiha ve Tevbe hariç); yalnızca birebir tanınıyorsa ayıkla
+    if (ayet === 1 && sure !== 1 && sure !== 9) {
+        const kel = t.split(/\s+/);
+        if (kel.length > 4 && arSade(kel.slice(0, 4).join(' ')) === BESMELE_SADE) t = kel.slice(4).join(' ');
+        else return null;
+    }
+    if (!t || !ARABIC.test(t)) return null;
+    return t;
+}
+
+// Hutbenin kaynakçasındaki tüm ayetleri doldurur; eksik kalan olursa hiçbirini kısmen yayına almaz (bir sonraki çalışmada tekrar dener)
+export async function ayetleriDoldur(h, fetchFn = fetchRetry) {
+    const kunyeler = (h.kaynaklar || []).map(ayetKunyesi).filter(Boolean);
+    if (!kunyeler.length) { delete h.kuranAyetleri; delete h.ayetSurum; return; }
+    const beklenen = kunyeler.reduce((n, k) => n + k.ayetler.length, 0);
+    const mevcut = (h.kuranAyetleri || []).reduce((n, k) => n + k.ayetler.length, 0);
+    if (h.ayetSurum === AYET_SURUM && mevcut === beklenen) return;
+    const out = [];
+    for (const k of kunyeler) {
+        const ayetler = [];
+        for (const no of k.ayetler) {
+            const ar = await ayetGetir(k.sure, no, fetchFn);
+            if (!ar) { console.warn(`Ayet doğrulanamadı: ${k.kaynak} (ayet ${no}); bu hutbenin ayetleri yayına alınmadı.`); return; }
+            ayetler.push({ no, ar });
+            await sleep(120);
+        }
+        out.push({ kaynak: k.kaynak, sure: k.sure, ayetler });
+    }
+    h.kuranAyetleri = out;
+    h.ayetSurum = AYET_SURUM;
+    console.log(`Ayetler alındı: ${h.id} (${beklenen} ayet)`);
+}
+
 async function fetchPdfText(siraNo, cookie, baslik) {
     const url = `${BASE}?hutbe=Indir&siraNo=${siraNo}&tur=pdf&sf=&download=1`;
     const res = await fetchRetry(url, { headers: { ...HEADERS, Cookie: cookie, Referer: BASE } });
@@ -223,11 +294,13 @@ async function main() {
                 console.warn(`Metin alınamadı (${r.id} ${r.baslik}): ${e.message}`);
             }
         }
+        try { await ayetleriDoldur(h); } catch (e) { console.warn(`Ayetler alınamadı (${r.id}): ${e.message}`); }
         map.set(r.id, h);
     }
 
     data.hutbeler = [...map.values()].sort((a, b) => b.id.localeCompare(a.id));
     data.kaynak = BASE;
+    data.ayetKaynagi = AYET_KAYNAGI;
     if (JSON.stringify(data.hutbeler) === before) {
         console.log('Değişiklik yok.');
         return;
