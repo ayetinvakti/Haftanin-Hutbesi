@@ -273,8 +273,17 @@ async function main() {
     const res = await fetchRetry(BASE, { headers: HEADERS });
     if (!res.ok) throw new Error(`Liste sayfası HTTP ${res.status}`);
     const cookie = (res.headers.getSetCookie?.() || []).map(c => c.split(';')[0]).join('; ');
-    const rows = parseList(await res.text());
-    if (rows.length === 0) throw new Error('Listede hutbe bulunamadı; sayfa yapısı değişmiş olabilir.');
+    const html = await res.text();
+    const rows = parseList(html);
+    if (rows.length === 0) {
+        // Teşhis: sayfa gerçekten değişti mi, yoksa engel/bakım/yönlendirme sayfası mı geldi?
+        const baslikEtiketi = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
+        console.error(`TEŞHİS durum: HTTP ${res.status}, son adres: ${res.url}, uzunluk: ${html.length}`);
+        console.error(`TEŞHİS <title>: ${baslikEtiketi ? stripTags(baslikEtiketi[1]) : '(yok)'}`);
+        console.error(`TEŞHİS <tr>: ${(html.match(/<tr[\s>]/gi) || []).length}, <td>: ${(html.match(/<td[\s>]/gi) || []).length}, tarih deseni: ${(html.match(/\d{2}\.\d{2}\.\d{4}/g) || []).length}, siraNo: ${(html.match(/siraNo=/g) || []).length}`);
+        console.error(`TEŞHİS metin (ilk 500 karakter): ${stripTags(html).slice(0, 500)}`);
+        throw new Error('Listede hutbe bulunamadı; sayfa yapısı değişmiş olabilir.');
+    }
 
     const map = new Map(data.hutbeler.map(h => [h.id, h]));
     for (const r of rows) {
